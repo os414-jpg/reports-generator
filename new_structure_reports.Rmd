@@ -1,0 +1,1153 @@
+---
+output:
+  html_document:
+    theme: simplex
+    toc: yes
+    toc_float:
+      collapsed: true
+      smooth_scroll: true
+    css: styles.css
+resource_files:
+  - logo.png
+params:
+  proj: "977" # change
+  t0: 2009 # change
+  eval_year: 2024 # change
+  end_year: 2065 # change
+  input_dir: 'C:\Users\olive\OneDrive - University of Cambridge\4C Evals\977' #  geojson files
+  output_dir: 'C:\Users\olive\OneDrive - University of Cambridge\4C Evals\977' # output files
+  fullname: "977" # change
+  shapefile_path: null
+  country_path: null
+  pairs_path: null
+  carbon_density_path: null
+  gedi_path: null
+  additionality_path: null
+  leakage_shapefile_path: null
+  leakage_path: null
+  leakage_pairs_path: null
+  verbose: FALSE
+  branch: "os414-modified-reports" # change
+---
+
+<!-- Include the logo image with display:none -->
+
+<img src="logo.png" id="toc-logo" style="display:none;"/>
+
+<!-- Embed JavaScript code -->
+
+```{=html}
+<script type="text/javascript">
+document.addEventListener("DOMContentLoaded", function() {
+  var tocContainer = document.querySelector(".tocify");
+  var logo = document.getElementById("toc-logo");
+  if (tocContainer && logo) {
+    logo.style.display = "block";  // Make the logo visible
+    logo.style.maxWidth = "100%";
+    logo.style.marginBottom = "20px";
+    logo.style.display = "block";
+    logo.style.marginLeft = "auto";
+    logo.style.marginRight = "auto";
+
+    tocContainer.insertBefore(logo, tocContainer.firstChild);
+  }
+});
+</script>
+```
+```{r include=FALSE}
+
+# TO KNIT THIS NOTEBOOK, RUN THE FOLLOWING LINE IN A POWERSHELL TERMINAL:
+
+# Rscript -e "rmarkdown::render(input='evaluations/pipeline_results.Rmd', output_file='/maps/aew85/tmf_pipe_out/example_project.html', params=list(proj='example_project', t0=2010, ...))"
+
+# Mandatory args: proj, t0, eval year
+# Optional args: input dir, output dir, fullname, country_path, shapefile path, pairs_path, carbon density path, verbose
+# You must either specify input dir and output dir OR provide absolute paths to each of the objects required (pairs, shapefile, carbon density, additionality, country list)
+# Verbose option includes additional descriptive text. Defaults to false.
+# Include name of pipeline branch with branch parameter for reproducibility.
+
+```
+
+```{r settings, include=FALSE}
+# set chunk options
+knitr::opts_chunk$set(
+  echo = FALSE, warning=FALSE,message=FALSE)
+
+# load libs
+library(tidyverse)
+library(sf)
+library(reshape2)
+library(maps)
+library(mapdata)
+library(ggspatial)
+library(arrow)
+library(rnaturalearth)
+library(rnaturalearthdata)
+library(stringr)
+library(jsonlite)
+library(countrycode)
+library(scales)
+library(here)
+library(patchwork)
+library(knitr)
+library(kableExtra)
+library(tmap)
+library(plotly)
+library(leaflet)
+library(htmltools)
+library(stringi)
+library(zoo)
+```
+
+```{r inputs, echo=FALSE,warning=FALSE, message=FALSE}
+# extract params
+project_name = params$proj
+start_year = as.numeric(params$t0)
+evaluation_year = as.numeric(params$eval_year)
+end_year = as.numeric(params$end_year)
+verbose = params$verbose
+```
+
+---
+title: "`r paste0('4C Ex-Post Evaluation: ', if (!is.null(params$fullname)) { params$fullname } else { gsub('_', ' ', project_name) %>% stringr::str_to_title() })`"
+subtitle: "`r format(Sys.Date(), "%B %Y")`"
+---
+
+```{r set_paths, echo=FALSE,warning=FALSE, message=FALSE}
+# get script path
+script_path = 'scripts'
+
+# get data path
+if (!is.null(params$output_dir)) {
+  data_path = paste0(params$output_dir,'/',project_name)
+}
+
+# get input path
+if (!is.null(params$input_dir)) {
+  input_dir = params$input_dir 
+}
+
+# get branch
+if (!is.null(params$branch)) {
+  branch = params$branch
+}
+
+```
+
+```{r project_shapefile_path, echo=FALSE, message=FALSE}
+# add error message for shapefile
+if (is.null(params$input_dir) && is.null(params$shapefile_path)) {
+    warning("Error: insufficient information to read shapefile. To map the shapefile, you must provide either input_dir OR shapefile_path in params.")}
+
+# read shapefile
+if (!is.null(params$shapefile_path)) {
+  shapefile_path = params$shapefile_path
+} else { shapefile_path = paste0(input_dir,'/',project_name,'.geojson') }
+
+project_sf = read_sf(shapefile_path) %>% st_make_valid()
+
+id_col <- if ("Name" %in% names(project_sf)) {
+  "Name"
+} else if ("id" %in% names(project_sf)) {
+  "id"
+} else if ("FID" %in% names(project_sf)) {
+  "FID"
+} else {
+  project_sf$id <- params$proj
+  "id"
+}
+
+project_sf[[id_col]] <- as.character(project_sf[[id_col]])
+
+`Project Area` = project_sf %>% st_make_valid()
+
+# set tmap mode to view
+tmap_mode("view")
+tmap_options(basemaps = c("Esri.WorldImagery",
+                          "Esri.WorldTopoMap",
+                          "OpenStreetMap",
+                          "CartoDB.Positron"))
+
+```
+
+```{r pairs_path, echo=FALSE, message=FALSE}
+# add error message for pairs
+if (is.null(params$output_dir) && is.null(params$pairs_path)) {
+    warning("Error: insufficient information to read pairs. To analyse pairs, you must provide either output_dir OR pairs_path in params.")}
+
+# get path to pairs
+if (!is.null(params$pairs_path)) {
+  pairs_path = params$pairs_path
+} else if(file.exists(data_path)) {pairs_path = file.path(data_path,'pairs') }
+
+```
+
+```{r carbon_density_path, echo=FALSE, message=FALSE}
+# add error message for carbon density
+if (is.null(params$output_dir) && is.null(params$carbon_density_path)) {
+}
+
+# read carbon density
+if (!is.null(params$carbon_density_path)) {
+  carbon_density_path = params$carbon_density_path
+} else if(file.exists(data_path)) {carbon_density_path = list.files(data_path,pattern='carbon',full.names=T)[1] }
+
+if(file.exists(carbon_density_path)) {
+    carbon_density = read.csv(carbon_density_path)
+    } else {
+        warning("Error: insufficient information to read carbon density. To print carbon density information, you must provide either output_dir OR carbon_density_path in params.")}
+
+```
+
+```{r gedi_path, echo=FALSE, message=FALSE}
+if(is.null(params$output_dir) && is.null(params$gedi_path)) {
+    warning("Error: insufficient information to read GEDI. To print GEDI information, you must provide either output_dir OR gedi_path in params.")}
+
+if(!is.null(params$gedi_path)) {
+  gedi_path = params$gedi_path
+} else if(file.exists(data_path)) {gedi_path = list.files(path = data_path, pattern = "gedi_names.csv", full.names = TRUE)[1]}
+
+if(file.exists(gedi_path)) {
+  gedi = read.csv(gedi_path)
+  gedi$geometry = st_as_sfc(gedi$granule_poly, crs = 4326)
+  gedi_sf = st_as_sf(gedi, sf_column_name = "geometry") %>%
+    st_intersection(st_buffer(st_make_valid(project_sf), dist = 50000))
+  `GEDI Coverage` = gedi_sf
+  } else {
+    warning("Error: insufficient information to read GEDI. To print GEDI information, you must provide either output_dir OR gedi_path in params.")}
+
+```
+
+```{r additionality_path, echo=FALSE, message=FALSE}
+# add error message for additionality
+if (is.null(params$output_dir) && is.null(params$additionality_path)) {
+    warning("Error: insufficient information to read additionality. To print additionality information, you must provide either output_dir OR additionality_path in params.")}
+
+if (!is.null(params$additionality_path)) {
+  additionality_path = params$additionality_path
+} else if(file.exists(data_path)) {additionality_path = list.files(path = data_path, pattern = "additionality", full.names = TRUE)[1]}
+if(file.exists(additionality_path)) {additionality = read.csv(additionality_path)}
+
+```
+
+```{r leakage_shapefile_path, echo=FALSE, message=FALSE}
+# add error message for leakage shapefile
+if (is.null(params$output_dir) && is.null(params$leakage_shapefile_path)) {
+    warning("Error: insufficient information to read leakage shapefile. To map leakage, you must provide either output_dir OR leakage_shapefile_path in params.")}
+# read leakage shapefile
+if (!is.null(params$leakage_shapefile_path)) {
+  leakage_shapefile_path = params$leakage_shapefile_path
+} else if(file.exists(data_path)) {
+  leakage_shapefile_path = list.files(data_path, pattern = "leakage.geojson", full.names = TRUE)[1]
+} else {
+  leakage_shapefile_path = NULL
+}
+
+if (!is.null(leakage_shapefile_path) && leakage_shapefile_path != "" && file.exists(leakage_shapefile_path)) {
+  leakage_sf = read_sf(leakage_shapefile_path)
+  `Leakage Area` = leakage_sf %>% st_make_valid() %>% st_transform(4326)
+} else {
+  `Leakage Area` = NULL
+}
+```
+
+```{r read_pairs, echo=FALSE}
+# get filenames and filter for matched points
+files_full_raw = list.files(pairs_path,
+                            pattern = '*.parquet', full.names = TRUE,
+                            recursive = FALSE)
+files_full = files_full_raw[!grepl('matchless', files_full_raw)]
+files_short_raw = list.files(path = pairs_path,
+                             pattern = '*.parquet', full.names = FALSE,
+                             recursive = FALSE)
+files_short = files_short_raw[!grepl('matchless', files_short_raw)]
+
+# initialise dataframes
+vars_list = c(colnames(read_parquet(files_full[1])), 'pair')
+
+# initialise dataframe vars if it mathcing with fast find paths
+if ("k_trt" %in% vars_list) {
+  paired_raw_tbl = data.frame(matrix(ncol = length(vars_list), nrow = 0)) %>%
+    setNames(vars_list) %>%
+    mutate(
+      pair = as.factor(pair),
+      k_trt = as.factor(k_trt),
+      s_trt = as.factor(s_trt)
+    ) %>%
+    as_tibble()
+# initialise dataframe vars if it mathcing without fast find paths
+} else {
+  paired_raw_tbl = data.frame(matrix(ncol = length(vars_list), nrow = 0)) %>%
+    as_tibble()
+  colnames(paired_raw_tbl) = vars_list
+  paired_raw_tbl$idpair = as.factor(paired_raw_tbl$pair)
+}
+
+for (j in 1:length(files_full)){
+  # read parquet file
+  f = read_parquet(files_full[j])
+  # add pair column
+  f$idpair = as.factor(c(replicate(nrow(f), files_short[j])))
+  f = f %>% as_tibble()
+  # append data to bottom of dataframe
+  paired_raw_tbl = bind_rows(paired_raw_tbl, f)
+}
+
+# assign id numbers to each pair
+paired_raw_tbl = paired_raw_tbl %>% ungroup() %>%
+                  mutate(idid = row_number())
+
+# generate separate datasets for project and counterfactual
+project = paired_raw_tbl %>% dplyr::select(starts_with('k'), idpair, idid)
+cf = paired_raw_tbl %>% dplyr::select(starts_with('s'), idpair, idid)
+colnames(cf) = colnames(project)
+
+# create project-counterfactual merged dataset
+pair_merged = bind_rows(project, cf)
+names(pair_merged) = str_sub(names(pair_merged), 3)
+data = pair_merged
+
+# merge reference data to cf-counterfactual merged dataset with type column
+type = c(replicate(nrow(project), 'Project'), replicate(nrow(cf), 'Counter Factual'))
+data$type = type
+
+```
+
+```{r get_shapefile_area, echo=FALSE}
+# convert project area to hectares
+if(exists("project_sf")){
+    project_area_ha = as.numeric(sum(st_area(st_make_valid(project_sf)))/10000)
+}
+```
+
+```{r get_leakage_area, echo=FALSE}
+# convert leakage area to hectares
+if(exists("leakage_sf")){
+    leakage_area_ha = as.numeric(sum(st_area(st_make_valid(leakage_sf)))/10000)
+}
+```
+
+# Our method
+These reports are generated using the [PACT Methodology](https://www.cambridge.org/engage/coe/article-details/66b9d9345101a2ffa813e37c){target="_blank"}, developed to understand project impacts considering known drivers of deforestation and is not tailored to the specific context of individual projects. As a result, errors may arise in cases where the drivers of deforestation are more project-specific. This report is for information only and should not be relied on as a basis for issuing credits.
+
+# About
+
+Below is a map of the project area.
+
+```{r}
+id_col <- if ("Name" %in% names(project_sf)) {
+  "Name"
+} else if ("id" %in% names(project_sf)) {
+  "id"
+} else if ("FID" %in% names(project_sf)) {
+  "FID"
+} else {
+  project_sf$id <- as.(params$proj)
+  "id"
+}
+
+project_sf[[id_col]] <- as.character(project_sf[[id_col]])
+
+# plot project area
+tm_shape(`Project Area`) +
+  tm_polygons(fill = "lightblue", fill_alpha = 0.4, id = id_col) # removed pop up vars which was causing issues
+```
+
+# Additionality
+
+*Additionality* refers to the extent to which a project leads to reductions in deforestation and forest degradation beyond what would have occurred in the absence of the project. To determine additionality, the observed performance of the project is contrasted against a counterfactual scenario. This counterfactual represents what would have happened without the project in place. A project may not achieve any additional reductions or even exhibit more deforestation or degradation than the counterfactual scenario.
+
+The graph below shows the annual trend in cumulative additionality from 10 years before the project started to the present day. The dashed vertical line represents the project start.
+
+```{r additionality_summary, echo=FALSE}
+if (exists("additionality")) {
+  # prepare the additionality dataframe
+additionality_df <- additionality %>%
+  # rename additionality to additionality if the latter doesn't exist
+  { if ("additionality" %in% names(.) && !"additionality" %in% names(.))
+      dplyr::rename(., additionality = additionality)
+    else . } %>%
+  arrange(year) %>%
+  dplyr::mutate(
+    net = additionality - dplyr::lag(additionality)
+  ) %>%
+  replace_na(list(net = 0))
+
+  # create the interactive plot
+  p = ggplot(additionality_df, aes(x = year, y = additionality, group = 1)) +
+    # add a line to represent cumulative additionality over the years
+    geom_line(colour = "maroon3") +
+    # add points with interactive tooltips showing detailed information
+    geom_point(
+      aes(
+        text = paste0(
+          "Year: ", year,
+          "\nTotal Tonnes CO2: ", format(additionality, big.mark = ",", scientific = FALSE),
+          "\nYearly Change CO2: ", format(net, big.mark = ",", scientific = FALSE)
+        )
+      ),
+      size = 2, colour = "darkred"
+    ) +
+    # add a dashed vertical line indicating the start year
+    geom_vline(xintercept = start_year, alpha = 1, linetype = "dashed") +
+    # label the x-axis as 'year'
+    xlab('Year') +
+    # label the y-axis with cumulative additionality information
+    ylab('Cumulative Additionality (Tonnes of CO\u2082)') +
+    # set x-axis ticks to appear every two years
+    scale_x_continuous(breaks = seq(min(additionality_df$year), 
+                                    max(additionality_df$year), by = 2)) +
+    # format y-axis labels with commas and disable scientific notation
+    scale_y_continuous(labels = function(x) format(x, big.mark = ",", scientific = FALSE)) +
+    # apply a minimal theme to the plot for a clean look
+    theme_minimal() +
+    # rotate y-axis text by 45 degrees for better readability
+    theme(axis.text.y = element_text(angle = 45, hjust = 1))
+
+  # make the plot interactive using ggplotly, enabling tooltips
+  ggplotly(p, tooltip = "text")
+
+} else {
+  # print a message if additionality data is not available
+  print("additionality information not available")
+}
+
+```
+
+These values are also presented in the [supplementary information](#detailed-additionality-by-year).
+
+```{r echo=FALSE, include=FALSE}
+# check if the data object exists
+if(exists("additionality")) {
+    additionality_df %>% rename(
+  `Total CO<sub>2</sub> Additionality` = additionality, 
+  Year = year, 
+  `Yearly CO<sub>2</sub> Change` = net
+) %>%
+  kbl(escape = FALSE) %>%
+  kable_material("hover", full_width = F)
+} else {print("Additionality information not available")}
+
+```
+
+# Durability
+
+The social value of the additionality generated by a project depends on the period over which it endures. Impacts may be short-lived or extremely durable, but they are highly unlikely to be permanent. The additional carbon stocks stored in forests are vulnerable to reversals, especially if economic pressures to deforest do not abate. Environmental threats, such as extreme weather events and disease can also lead to reversals but only if they reduce project stocks more than under the counterfactual scenario. The ratio of the social value of an impermanent credit to the present-day value of the social cost of carbon (SCC) tells us its relative value as a proportion of permanent credit, which we refer to as its Equivalent Permanence. This can be used to calculate the number of credits that would need to be purchased to offer the same social value as a permanent credit. For more information about durability, [click here](#durability-explained), and to understand how we calculate durability, [click here](#calculating-durability).
+
+```{r}
+net_additionality = additionality
+net_additionality$additionality = net_additionality$additionality * (1-0.4)
+```
+
+
+```{r, results='asis', include=FALSE}
+## Calculating Additionality
+
+if (tail(additionality$additionality, 1) |> as.numeric() >= 0) { # added skip here if the additionality is negative
+  
+  cat("This discounted SCC value over time is shown on the graph below.")
+  
+  source(file.path(script_path, 'permanence.R'))
+  
+  tryCatch({
+    # calculate permanence_df
+    permanence_df = forecaster(net_additionality, delta=0.03, project_end=params$end_year)
+    equivalance_perm = equivalent_perm(permanence_df)
+    ep = equivalance_perm[1] %>% as.numeric()
+    release_years = equivalance_perm[2]
+    scc_plot(permanence_df)
+  }, error = function(e) {
+    cat("Permanance unable to be calculated for this project.")
+  })
+  
+} else {
+  cat("")
+}
+
+if (tail(additionality$additionality, 1) |> as.numeric() >= 0) {
+  
+  cat("This forecast is shown in the graph below.")
+  
+  source(file.path(script_path, 'permanence.R'))
+  
+  tryCatch({
+    if (!exists("release_years") || is.null(release_years)) {
+      stop("release_years not found")
+    }
+    perm_plot(permanence_df, release_years)
+    
+  }, error = function(e) {
+    cat("Permanance unable to be calculated for this project.")
+  })
+  
+} else {
+  cat("")
+}
+```
+
+For each year of the forecasted release period, emissions are multiplied by the net present SCC to calculate the damage of these future emissions. The sum of these future damages is the $\text{Damage}_\text{future}$
+
+The social value of permanent credits is calculated by multiplying the additionality at the time of assessment by the current year’s SCC, which is $\text{Damage}_\text{avoided}$
+
+Combining these metrics as follows produces the Equivalent Permanence:
+
+$$
+\text{EP} = \frac{\text{Damage}_\text{avoided} - \text{Damage}_\text{future}}{\text{Damage}_\text{avoided}}
+$$
+```{r ep-comment, results = 'asis'}
+if (tail(additionality$additionality, 1) |> as.numeric() < 0) {
+  cat("However, for this project the equivalent Permanence could not be calculated as the additionality is negative.")
+} else if (!exists("ep") || is.null(ep)) {
+  cat("Equivalent Permanence could not be calculated due to an error in the permanence calculations.")
+} else {
+  cat(paste0(
+    "In the case of this project, the Equivalent Permanence is calculated to be ",
+    "<span style='font-size:24px; font-weight:bold;'>",
+    round(ep * 100, 0), "%",
+    "</span>."
+  ))
+}
+```
+
+```{r, results='asis', include=FALSE}
+if (tail(additionality$additionality, 1) |> as.numeric() < 0) {
+  cat("The equivalent Permanence could not be calculated as the project is not additional.")
+} else if (!exists("ep") || is.null(ep)) {
+  cat("Equivalent Permanence could not be calculated due to an error in the permanence calculations.")
+} else {
+  
+  cat("The table below summarises the key results of the analysis, including the additionality alongside deductions for leakage and impermanence.")
+  
+net_carbon_impact = net_additionality
+net_carbon_impact$net_carbon_impact = net_carbon_impact$additionality
+# create summary table
+summary_df = additionality
+summary_df$ep = ifelse(summary_df$year == evaluation_year, ep, NA)
+summary_df$net_carbon_impact = net_carbon_impact$net_carbon_impact
+csv_out_path = paste0(project_name, "_summary_results.csv")
+write.csv(summary_df, file = csv_out_path, row.names = FALSE)
+summary_df = summary_df %>% select(year, additionality, net_carbon_impact)
+names(summary_df) = c('Year', 'Additionality', 'Net Carbon Impact')
+summary_df %>% kbl() %>%
+  kable_material("hover", full_width = F)
+}
+```
+
+# Leakage
+
+*Leakage* refers to environmental damage arising outside a project as a consequence of the project’s interventions. These damages occur because a project that successfully generates additional carbon or biodiversity benefits almost always does so by restricting the production of goods (e.g. food, fibre or minerals) that would otherwise be produced. In this report we have used a 40% leakage rate to recognise that, in the absence of better evidence, leakage is likely to be substantial. For more information about leakage, [click here](#leakage-explained).
+
+# Final Metric
+
+```{r, results='asis'}
+if (exists("ep") && !is.na(ep) && tail(additionality$additionality, 1) >= 0) {
+  cat("*Taking the last year of Leakage Adjusted Additionality and multiplying it by the Equivalent Permanence:*\n\n")
+  cat(paste0("**<span style='font-size:24px;'>", 
+    round(net_carbon_impact$net_carbon_impact[nrow(net_carbon_impact)] * ep, 0), 
+    " tonnes of CO<sub>2</sub></span>**\n\n"))
+  cat("is estimated to be the total carbon emissions avoided by this project.\n")
+} else {
+  cat("The final number of avoided emissions units could not be calculated as the project is not additional.")
+}
+```
+
+# Deforestation Rates
+
+Here we compare various land change transitions between the project and counterfactual. We present average annual rates measured between `r start_year` and `r evaluation_year`.
+
+```{r proportions_undisturbed_degraded, echo=FALSE}
+
+if(exists("data")) {
+
+# obtaining the area of undisturbed and degraded forest at t0, for use later
+
+source(file.path(script_path,'def_rate.R'))
+
+proj_data = data  %>% filter(type=='Project')
+
+prop_und = get_prop_class(data=proj_data,t0=start_year-10,class=1)
+prop_deg = get_prop_class(data=proj_data,t0=start_year-10,class=2)
+
+} else {print("Insufficient information available to evaluate deforestation")}
+
+```
+
+***Rate of Forest Loss Total***
+
+First we calculate the average annual rate at which undisturbed forest is lost. This refers to the loss of undisturbed tropical moist forest per year, i.e. it is relative to the amount of tropical moist forest present at the beginning of the project.
+
+For determining the hectare value for this metric, the proportion of undisturbed forest at the start of the project is established, this being `r round(prop_und*100,2)`% of the project and counterfactual area.
+
+```{r rate_of_forest_loss_percent, echo=FALSE}
+
+if(exists("data")) {
+
+    source(file.path(script_path,'def_rate.R'))
+    
+    df = def_rate(data=data,t0=start_year,period_length=evaluation_year-start_year)
+
+    df_ed = df %>% t() %>% data.frame() %>% rename('Rate of Forest Loss (%/year)' = 1)
+    df_ed$`Rate of Forest Loss (ha/year)` = df_ed$`Rate of Forest Loss (%/year)`*project_area_ha*prop_und
+    df_ed$`Rate of Forest Loss (%/year)` = paste0(round(df_ed$`Rate of Forest Loss (%/year)`, 4), "%")
+    df_ed %>% kbl() %>% kable_material("hover", full_width = F)
+
+    
+} else {print("Insufficient information available to evaluate deforestation")}
+
+```
+
+***Land cover changes over time***
+
+Presenting the above data in another way, we can visualise the year-on-year change in different land cover classes (undisturbed forest, degraded forest, deforested land and regrowth) for both the project and the counterfactual.
+
+In the below plots, the vertical dashed line represents the start year of the project. The underlying data is [presented below](#separate-deforestation-and-degradation-processes).
+
+```{r luc_timeseries_all, echo=FALSE}
+
+if(exists("data")) {
+
+    source(file.path(script_path,'land_cover_timeseries.R'))
+
+    df = get_luc_timeseries(data,t0=start_year,tend=evaluation_year)
+    df$luc = factor(df$luc)
+    df = df %>%
+      mutate(luc_label = case_when(
+        luc == 1 ~ 'Undisturbed forest',
+        luc == 2 ~ 'Degraded forest',
+        luc == 3 ~ 'Deforested land',
+        luc == 4 ~ 'Reforested',
+        TRUE ~ as.character(luc)  # Handle any unexpected values
+      ))
+
+    # Define the color palette for the land use classes
+    luc_colors = c('#80ef80', 'gold2', 'orange3', 'steelblue2')
+    
+    # Manually create the plotly object for "Project" and "counterfactual"
+    plotly_plot = plot_ly() %>%
+      
+      # Add lines and points for Project
+      add_trace(data = df %>% filter(type == "Project"),
+                x = ~year, y = ~percentage, color = ~luc, 
+                colors = luc_colors,
+                type = 'scatter', mode = 'lines+markers',  # Add markers
+                line = list(dash = 'solid'),
+                marker = list(size = 6),
+                name = ~luc_label,
+                hovertemplate = paste(
+                  '<b> Land Use Class:</b> %{customdata}<br>',
+                  '<b>Year:</b> %{x}<br>',
+                  '<b>Percentage:</b> %{y:.2f}%<br>',
+                  '<b>Type:</b> Project<extra></extra>'
+                ),
+                customdata = ~luc_label,
+                hoverinfo = "skip", # Pass the Land Use Class label for hover
+                legendgroup = 'Land Use Class', showlegend = TRUE) %>%
+      
+      # Add lines and points for counterfactual
+      add_trace(data = df %>% filter(type == "Counter Factual"),
+                x = ~year, y = ~percentage, color = ~luc, 
+                colors = luc_colors,
+                type = 'scatter', mode = 'lines+markers',  # Add markers
+                line = list(dash = 'dot'),
+                marker = list(size = 6),
+                name = "",
+                hovertemplate = paste(
+                  '<b> Land Use Class:</b> %{text}<br>',
+                  '<b>Year:</b> %{x}<br>',
+                  '<b>Percentage:</b> %{y:.2f}%<br>',
+                  '<b>Type:</b> Counter Factual'
+                ),
+                text = ~luc_label,  # Pass the Land Use Class 
+                legendgroup = 'Land Use Class', showlegend = FALSE) %>%
+      
+      # Add a vertical line for the start year
+      layout(shapes = list(list(type = 'line', 
+                                x0 = start_year, x1 = start_year, 
+                                y0 = 0, y1 = 1, xref = 'x', yref = 'paper',
+                                line = list(dash = 'dash', color = 'grey30')))) %>%
+      
+      # Add axis titles
+      layout(title = '',
+             xaxis = list(title = 'Year', tickvals = seq(start_year, evaluation_year, by = 1)),
+             yaxis = list(title = '% Cover')
+             )
+  
+    # Add custom legends for Location (removing the title)
+    plotly_plot = plotly_plot %>%
+      add_trace(x = ~2012, y = ~0, mode = 'lines', type = "scatter",
+                line = list(dash = 'solid', color = 'grey'),
+                name = 'Project', showlegend = TRUE,
+                legendgroup = 'Location') %>%
+      add_trace(x = ~2012, y = ~0, mode = 'lines', type = "scatter",
+                line = list(dash = 'dot', color = 'grey'),
+                name = 'Counter Factual', showlegend = TRUE,
+                legendgroup = 'Location')
+    
+    # Display the plot
+    plotly_plot
+
+} else {print("Insufficient information available to evaluate deforestation")}
+
+```
+
+***Land cover changes over time: undisturbed forest only***
+
+Zooming in on the trend in **undisturbed forest** cover for project and counterfactual (shown in green in the plot above), we expect the trends in forest cover to be parallel prior to the project start (indicating that they are well-matched) but diverging after the project start, indicating a measurable reduction in deforestation under the project scenario.
+
+Here the trajectories are shown in green (project) and purple (counterfactual). They show the mean and 95% confidence intervals of % undisturbed tropical moist forest cover, calculated across the 100 sets of control units we generate as part of our bootstrapping procedure. It must be noted that these confidence intervals are approximate and do not represent the full uncertainty in the counterfactual. Quantifying the uncertainty in the counterfactual is an area of active research. More details about this algorithm are available in the [PACT Methodology](https://www.cambridge.org/engage/coe/article-details/66b9d9345101a2ffa813e37c){target="_blank"}.
+
+```{r luc_timeseries, echo=FALSE}
+if(exists("data")) {
+
+    source(file.path(script_path,'land_cover_timeseries.R'))
+
+    # Caching result of land covertime series
+    result = luc_class_uncertainty(data=data, t0=start_year,
+                                   class=1, tend=evaluation_year)
+# Summarize the data with error margin
+  df_summary <- result %>%
+    group_by(type, year) %>%
+    summarise(
+      mean = mean(percent_class1),
+      se = sd(percent_class1) / sqrt(n()), # Standard error
+      t_critical = qt(0.975, df = n() - 1), # Critical t-value for 95% CI
+      error_margin = t_critical * se, # Margin of error
+      ci_lower = mean - error_margin,
+      ci_upper = mean + error_margin,
+      .groups = 'drop'
+    )
+
+# Ensure 'type' is a factor
+df_summary$type <- factor(df_summary$type, levels = c("Project", "Counter Factual"))
+
+# Define colors for Project and counterfactual
+fill_colors <- c("Project" = "rgba(0, 128, 0, 0.2)", "Counter Factual" = "rgba(128, 0, 128, 0.2)")
+line_colors <- c("Project" = "green", "Counter Factual" = "purple")
+
+undisturbed_plot <- plot_ly()
+
+for (type_value in levels(df_summary$type)) {
+  df_subset <- df_summary %>% filter(type == type_value)
+  
+  undisturbed_plot <- undisturbed_plot %>%
+    add_trace(
+      data = df_subset,
+      x = c(df_subset$year, rev(df_subset$year)),
+      y = c(df_subset$ci_upper, rev(df_subset$ci_lower)),
+      type = 'scatter',
+      mode = 'none',
+      fill = 'toself',
+      fillcolor = fill_colors[type_value],
+      line = list(color = 'transparent'),
+      hoverinfo = 'none',  # Suppress hover info for ribbons
+      showlegend = FALSE
+    ) %>%
+    
+    # Add mean line with hovertemplate
+    add_trace(
+      data = df_subset,
+      x = ~year,
+      y = ~mean,
+      type = 'scatter',
+      mode = 'lines+markers',
+      name = type_value,
+      line = list(
+        color = line_colors[type_value], 
+        width = 1,
+        dash = ifelse(type_value == "Project", "solid", "dot")
+      ),
+      marker = list(size = 6, color = line_colors[type_value]),
+      hovertemplate = paste(
+        'Type: %{text}',
+        '<br>Year: %{x}',
+        '<br>Mean: %{y:.2f}%<extra></extra>'
+      ),
+      text = type_value
+    )
+}
+
+# Layout for vertical dashed line, axis settings, and grid lines
+undisturbed_plot <- undisturbed_plot %>%
+  layout(
+    shapes = list(
+      list(
+        type = "line",
+        x0 = start_year,
+        x1 = start_year,
+        y0 = 0,
+        y1 = 1,
+        xref = "x",
+        yref = "paper",
+        line = list(color = "grey30", width = 2, dash = "dash")
+      )
+    ), 
+    xaxis = list(
+      title = 'Year',
+      tickvals = seq(min(result$year), max(result$year), by = 2)
+    ),
+    yaxis = list(
+      title = "% Undisturbed Forest"
+    )
+  )
+undisturbed_plot
+} else {
+    print("Insufficient information available to evaluate deforestation")
+}
+
+
+```
+
+
+# Explaining the PACT Method
+
+The PACT method for calculating the additionality of a project is based on pixel matching. This approach allows us to identify control units, which are similar to each part of the project but not in receipt of REDD+ interventions. We can then measure deforestation and changes in carbon density in these control units to use as our counterfactual scenario (what would have happened in the absence of the project) against which we measure the impact of the project. We repeat the matching process 100 times to estimate the variation in the counterfactual estimates.
+
+The method relies on the use of a remotely-sensed time-series of land-cover change. Here we make use of the Joint Research Council of the European Union’s annual change collection for tropical moist forests but PACT can also be implemented using alternative land-cover time-series that are better suited to the projects under consideration.
+
+More information about the PACT method can be found below.
+
+
+[Quantify Earth, an interactive platform which demonstrates our pixel-matching approach in action](https://quantify.earth/#/globe/1){target="_blank"}
+
+[4C explainer page](https://4c.cst.cam.ac.uk/about/additionality-leakage-and-permanence){target="_blank"}
+
+[Cambridge Carbon Impact: an evaluation of some existing carbon projects](https://www.cambridge.org/engage/coe/article-details/6409c345cc600523a3e778ae){target="_blank"}
+
+[The full PACT methodology](https://www.cambridge.org/engage/coe/article-details/66b9d9345101a2ffa813e37c){target="_blank"}
+
+## Project Area Sampling
+
+We sampled `r format((nrow(data)/2), big.mark = ",", scientific = FALSE, digits = 3)` points within the project area and an equal number of matched control units from outside of the project. The outcomes in our control units serve as our counterfactual scenario for deforestation.
+
+Below we show the location of the counterfactual matching points (shown in purple) relative to the project (shown in green):
+
+`r if(nrow(data) > 600){"Note that, for clarity and computational efficiency, we show only a sample 600 of the points."}`
+
+```{r match_locations, echo=FALSE, message=FALSE, warning=FALSE}
+id_col <- if ("Name" %in% names(project_sf)) {
+  "Name"
+} else if ("FID" %in% names(project_sf)) {
+  "FID"
+} else if ("OBJECTID" %in% names(project_sf)) {
+  "OBJECTID"
+} else {
+  names(project_sf)[1]  # fall back
+}
+
+if(exists("data")) {
+  # plot matched points
+  source(file.path(script_path,'plot_matching_map - pop_up_fix.R'))
+  plot_matching_map(data, start_year, project_sf, id_col=id_col)
+} else {print("Insufficient information available to evaluate match quality")} 
+```
+
+## Match Quality
+
+Here we show how well the matching points align with the project in terms of our matching variables. Correspondence between the project (shown in green in the plots below) and the counterfactual (shown in purple) indicates that the control units are exposed to the drivers of deforestation to a similar degree as within the project, which is likely to produce a realistic counterfactual scenario.
+
+-   Deforestation in `r start_year` (%)
+
+-   Deforestation in `r start_year - 5` (%)
+
+-   Deforestation in `r start_year - 10` (%)
+
+-   Forest cover in `r start_year` (%)
+
+-   Forest cover in `r start_year - 5` (%)
+
+-   Forest cover in `r start_year - 10` (%)
+
+-   Inaccessibility (motorized travel time to healthcare, minutes)
+
+-   Slope ($^\circ$)
+
+-   Elevation (meters)
+
+Forest cover and deforestation are measured as the proportion of pixels within a 1km radius of the focal point classified as either undisturbed forest (in the case of forest cover) or deforested (in the case of deforestation) by the JRC Tropical Moist Forest dataset.
+
+More information about the datasets we use can be found below:
+
+[MAP access to healthcare](https://malariaatlas.org/project-resources/accessibility-to-healthcare/){target="_blank"}
+
+[SRTM elevation data](https://www.earthdata.nasa.gov/sensors/srtm){target="_blank"}
+
+```{r match_quality, warning=FALSE,message=FALSE, echo=FALSE}
+if(exists("data")) {
+
+    # plot matches
+
+    source(file.path(script_path,'plot_matchingvars.R'))
+
+    plot_matching_variables(data, start_year)
+
+} else {print("Insufficient information available to evaluate match quality")}
+
+```
+
+We can quantify the similarity of the control units for each matching variable in terms of their standardised mean difference (SMD) from the values of the project units. An SMD of < 0.25 indicates that points are well-matched for that particular variable.
+
+In the plot below, the blue points indicate the SMD for each variable. The grey dotted lines at (-0.25, +0.25) represent the boundary within which our differences would ideally fall in order for the project and counterfactual to be considered well-matched.
+
+
+```{r smd2}
+# names(data) <- gsub("^fcc", "cpc", names(data)) # This changes the column names from fcc to cpc to allow varying inputs
+
+# check if the data object exists
+if(exists("data")) {
+  
+    # plot SMD
+    source(file.path(script_path,'std_mean_diff_interactive.R'))
+    create_smd_plot(paired_raw_tbl, start_year)
+
+} else {print("Insufficient information available to evaluate match quality")}
+```
+
+# Carbon Densities
+
+To calculate additionality in tonnes of reduced carbon emissions, the carbon fluxes associated with transitions between each land cover class in the annual change collection data are calculated. First the carbon densities of each land cover class within the region are estimated using level 4a above ground biomass data from the NASA GEDI mission.
+
+More information on GEDI data is available [here](https://www.earthdata.nasa.gov/sensors/gedi){target="_blank"}.
+
+## Regional Carbon Densities
+
+Carbon Densities are presented in the table below for each land use class.
+
+```{r carbon_density, echo=FALSE}
+
+if(exists("carbon_density")) {
+
+    carbon_density = carbon_density %>% mutate(
+    land.use.class = case_when(
+        land.use.class == 1 ~ 'Undisturbed',
+        land.use.class == 2 ~ 'Degraded',
+        land.use.class == 3 ~ 'Deforested',
+        land.use.class == 4 ~ 'Reforested',
+        land.use.class == 5 ~ 'Water',
+        land.use.class == 6 ~ 'Other')
+    )
+
+
+    colnames(carbon_density) = c('Land Use Class', 'Carbon Density (CO<sub>2</sub> Tonnes/Ha)')
+
+carbon_density %>% 
+  kbl(escape = FALSE) %>%
+  kable_material("hover", full_width = F)
+    
+} else {print("Carbon density not available")}
+
+```
+
+```{r gedi_map, echo=FALSE}
+
+## Carbon Data Source
+
+#Below is a map of the GEDI coverage used for calculating carbon densities.
+#id_col <- if ("Name" %in% names(project_sf)) {
+  
+#  "Name"
+#} else if ("id" %in% names(project_sf)) {
+#  "id"
+#} else {
+#  "FID"
+#}
+#`GEDI Coverage` = gedi_sf
+#tm_shape(`Project Area`) +
+#  tm_polygons(col = "lightblue", fill_alpha = 0.6, id = id_col) +
+#tm_shape(`GEDI Coverage`) +
+#  tm_polygons(col = "lightpink", fill_alpha = 0.1, id="granule_name")
+```
+
+The Cambridge Centre for Carbon Credits was supported by a gift from the Tezos Foundation.
+
+This report was generated on `r format(Sys.Date(), "%B %d, %Y")` using the `r branch` of the [tmf-implementation code](https://github.com/quantifyearth/tmf-implementation){target="_blank"}.
+
+```{=HTML}
+<img src="4C logo.png"
+     style="position: fixed; bottom: 20px; right: 20px; width: 120px; z-index: 999;">
+```
+
+# Supplementary Information
+
+## Leakage Explained
+Leakage refers to environmental damage arising outside a project as a consequence of the project’s interventions. These damages occur because a project that successfully generates additional carbon or biodiversity benefits almost always does so by restricting the production of goods (e.g. food, fibre or minerals) that would otherwise be produced.
+
+Leakage is difficult to estimate because it may occur in the immediate vicinity of a project or on the other side of the world. Because efforts to protect or restore nature can have either negative or positive effects on habitat loss immediately beyond their boundaries, this has, at times, led to the incorrect conclusion that the absence of local leakage means that no leakage has occurred. It is much more difficult to assess whether or not leakage has occurred at a different location.
+
+Estimating the amount of production that foregone, how much has been displaced, where it has been displaced to, and the emissions that result as a consequence of a project is a considerable challenge.Global and partial equilibrium models have attempted to estimate market leakage and find that it can be considerable ([Pan et al., 2020](https://www.sciencedirect.com/science/article/pii/S1389934119305064?via%3Dihub){target="_blank"}). However, relying on historic data about how markets respond to changes in demand and supply from certain well studied regions, to make global predictions into the future comes with significant uncertainty ([Filewod and McCarney, 2023](https://www.sciencedirect.com/science/article/pii/S2590332223002580){target="_blank"}).
+
+An alternative approach is to design projects so they do not reduce the supply of production ([Filewod and McCarney, 2023](https://www.sciencedirect.com/science/article/pii/S2590332223002580){target="_blank"}). This can be achieved through a variety of different approaches, but perhaps most tangibly by actively improving yields on land already under production, alongside efforts to protect or restore natural habitat ([Balmford et al., 2025](https://www.science.org/doi/10.1126/science.adv8264){target="_blank"}). These efforts can be cost effective, or even profitable, result in investments in local economies, and greatly reduce the uncertainties associated with the global impacts claimed by carbon and biodiversity credits ([d’Albertas Gomes de Carvalho et al., 2026](https://www.researchsquare.com/article/rs-9440067/v1){target="_blank"}).
+
+In this report we have used a 40% leakage rate to recognise that, in the absence of better evidence, leakage is likely to be substantial. However, it is not meant to suggest that 40% is an appropriate rate to use. Leakage may be lower than this but it could also be far higher, in some cases even undermining the additional impacts created by projects ([Balmford et al., 2025](https://www.science.org/doi/10.1126/science.adv8264){target="_blank"}).
+
+## Durability Explained
+
+The social value of the additionality generated by a project depends on the period over which it endures. Impacts may be short-lived or extremely durable, but they are highly unlikely to be permanent. The additional carbon stocks stored in forests are vulnerable to reversals, especially if economic pressures to deforest do not abate. Environmental threats, such as extreme weather events and disease can also lead to reversals but only if they reduce project stocks more than under the counterfactual scenario.
+
+In the case of carbon, we can calculate the social value of a project using the Social Cost of Carbon (SCC) which represents the damage to the global economy anticipated to occur when a tonne of CO<sub>2</sub>e is emitted to the atmosphere ([Nordhaus et al., 2004](https://www.journals.uchicago.edu/doi/10.1086/676035){target="_blank"}). This approach can be extended to account for drawdowns and releases of additionality at different points in time using the net present value of the SCC ([Balmford et al. 2023](https://www.nature.com/articles/s41558-023-01815-0){target="_blank"}). In this way, credits from projects that experience near-term releases, represent less durable impacts and less social value than projects that might only experience releases in the distant future.
+
+The ratio of the social value of an impermanent credit to the present-day value of the SCC tells us its relative value as a proportion of permanent credit, which we refer to as its Equivalent Permanence. This can be used to calculate the number of credits that would need to be purchased to offer the same social value as a permanent credit.
+
+From the present day, we cannot know with certainty if or when reversals will occur but we can use conservative release schedules that reduce that likelihood that actual releases exceed those anticipated ([Rau et al., 2024](https://www.tandfonline.com/doi/full/10.1080/17583004.2024.2390854){target="_blank"}).
+
+
+## Calculating Durability
+
+To calculate the durability of the project, we use the following steps:
+
+First we determine a discounted social cost of carbon (SCC) value. This is the net present cost of the damage caused by one tonne of CO<sub>2</sub>e emissions, discounted to the present day. We use a discount rate of 3% per year.
+
+```{r, results='asis'}
+if (tail(additionality$additionality, 1) |> as.numeric() >= 0) { # added skip here if the additionality is negative
+  
+  cat("This discounted SCC value over time is shown on the graph below.")
+  
+  source(file.path(script_path, 'permanence.R'))
+  
+  tryCatch({
+    # calculate permanence_df
+    permanence_df = forecaster(net_additionality, delta=0.03, project_end=params$end_year)
+    equivalance_perm = equivalent_perm(permanence_df)
+    ep = equivalance_perm[1] %>% as.numeric()
+    release_years = equivalance_perm[2]
+    scc_plot(permanence_df)
+  }, error = function(e) {
+    cat("Permanance unable to be calculated for this project.")
+  })
+  
+} else {
+  cat("")
+}
+```
+
+We forecast a simplistic future additionality scenario for the project. This is achieved by first finding the five-year average annual leakage-adjusted additionality. Additionality is assumed to increase at this rate; we can forecast the future additionality of the project as growing at a similar rate until the scheduled end of the project. In this case the project is forecasted to end in `r end_year`.
+
+After the end date the additionality begins to be released at the end of the project decreasing at the same rate as it was previously increasing. When additionality reaches below the level of additionality estimated in the assessment year in this report releases pertinent to the credits under evaluation begin to occur. This continues until additionality reaches zero.
+
+```{r, results='asis'}
+if (tail(additionality$additionality, 1) |> as.numeric() >= 0) {
+  
+  cat("This forecast is shown in the graph below.")
+  
+  source(file.path(script_path, 'permanence.R'))
+  
+  tryCatch({
+    if (!exists("release_years") || is.null(release_years)) {
+      stop("release_years not found")
+    }
+    perm_plot(permanence_df, release_years)
+    
+  }, error = function(e) {
+    cat("Permanance unable to be calculated for this project.")
+  })
+  
+} else {
+  cat("")
+}
+```
+
+## Detailed additionality by year
+
+```{r echo=FALSE}
+# check if the data object exists
+if(exists("additionality")) {
+    additionality_df %>% rename(
+  `Total CO<sub>2</sub> Additionality` = additionality, 
+  Year = year, 
+  `Yearly CO<sub>2</sub> Change` = net
+) %>%
+  kbl(escape = FALSE) %>%
+  kable_material("hover", full_width = F)
+} else {print("Additionality information not available")}
+
+```
+
+## Additionality summary
+
+```{r, results='asis'}
+if (tail(additionality$additionality, 1) |> as.numeric() < 0) {
+  cat("The equivalent Permanence could not be calculated as the project is not additional.")
+} else if (!exists("ep") || is.null(ep)) {
+  cat("Equivalent Permanence could not be calculated due to an error in the permanence calculations.")
+} else {
+  
+  cat("The table below summarises the key results of the analysis, including the additionality alongside deductions for leakage and impermanence.")
+  
+net_carbon_impact = net_additionality
+net_carbon_impact$net_carbon_impact = net_carbon_impact$additionality
+# create summary table
+summary_df = additionality
+summary_df$ep = ifelse(summary_df$year == evaluation_year, ep, NA)
+summary_df$net_carbon_impact = net_carbon_impact$net_carbon_impact
+csv_out_path = paste0(project_name, "_summary_results.csv")
+write.csv(summary_df, file = csv_out_path, row.names = FALSE)
+summary_df = summary_df %>% select(year, additionality, net_carbon_impact)
+names(summary_df) = c('Year', 'Additionality', 'Net Carbon Impact')
+summary_df %>% kbl() %>%
+  kable_material("hover", full_width = F)
+}
+```
+
+## Separate Deforestation and Degradation Processes
+
+The rate of forest loss can be broken down into more specific processes, presented in the table below:
+
+-   degradation of undisturbed forest
+
+-   deforestation of undisturbed forest
+
+-   deforestation of degraded forest
+
+-   reforestation of undisturbed forest
+
+For determining the change in hectares, the proportion of undisturbed and degraded forest at the start of the project is calculated as `r round(prop_und*100,2)`% and `r round(prop_deg*100,2)`% for the project and counterfactual respectively.
+
+```{r separate_deforestation_processes_percent, echo=FALSE}
+
+if(exists("data")) {
+
+    source(file.path(script_path,'def_rate.R'))
+    
+    df_sep = def_rate_seperate(data=data,t0=start_year,period_length=evaluation_year-start_year)
+    df_sep$`Rate (ha/year)` = ifelse(df_sep$`Forest type`=='Undisturbed forest',
+                                     round(df_sep$`Rate (%/year)`*project_area_ha*prop_und / 100, 2),
+                                     round(df_sep$`Rate (%/year)`*project_area_ha*prop_deg / 100, 2))
+    df_sep$`Rate (%/year)` = paste0(round(df_sep$`Rate (%/year)`, 4), "%")
+    df_sep %>% kbl() %>%
+      
+    kable_material("hover", full_width = F)
+
+} else {print("Insufficient information available to evaluate deforestation")}
+
+```
+
+```{r gedi_map_visualise, echo=FALSE}
+
+## Carbon Data Source
+
+#Below is a map of the GEDI coverage used for calculating carbon densities.
+#id_col <- if ("Name" %in% names(project_sf)) {
+  
+#  "Name"
+#} else if ("id" %in% names(project_sf)) {
+#  "id"
+#} else {
+#  "FID"
+#}
+#`GEDI Coverage` = gedi_sf
+#tm_shape(`Project Area`) +
+#  tm_polygons(col = "lightblue", fill_alpha = 0.6, id = id_col) +
+#tm_shape(`GEDI Coverage`) +
+#  tm_polygons(col = "lightpink", fill_alpha = 0.1, id="granule_name")
+```
+
+The Cambridge Centre for Carbon Credits was supported by a gift from the Tezos Foundation.
+
+This report was generated on `r format(Sys.Date(), "%B %d, %Y")` using the `r branch` of the [tmf-implementation code](https://github.com/quantifyearth/tmf-implementation){target="_blank"}.
+
+```{=HTML}
+<img src="4C logo.png"
+     style="position: fixed; bottom: 20px; right: 20px; width: 120px; z-index: 999;">
+```
+
+
+
